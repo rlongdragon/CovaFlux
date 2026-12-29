@@ -18,6 +18,9 @@ export async function authRoutes(app: FastifyInstance) {
   // not include username alone so a third party cannot lock a user out.
   const pairLimiter = new FailureLimiter(env.LOGIN_MAX_FAILURES, env.LOGIN_WINDOW_MS);
   const ipLimiter = new FailureLimiter(env.LOGIN_MAX_FAILURES * 5, env.LOGIN_WINDOW_MS);
+  // Wrong current-password guesses on PATCH /me/password, per account: a
+  // stolen session must not be able to brute-force the password behind it.
+  const passwordChangeLimiter = new FailureLimiter(env.LOGIN_MAX_FAILURES, env.LOGIN_WINDOW_MS);
 
   app.post("/auth/login", async (request, reply) => {
     const input = loginSchema.parse(request.body);
@@ -76,11 +79,24 @@ export async function authRoutes(app: FastifyInstance) {
     const actor = await app.requireAuth(request);
     if (actor.type !== "user") return reply.status(403).send({ error: "permission_denied" });
     const input = changePasswordSchema.parse(request.body);
+    const retryAfterMs = passwordChangeLimiter.retryAfterMs(actor.id);
+    if (retryAfterMs > 0) {
+      return reply
+        .status(429)
+        .header("retry-after", String(Math.ceil(retryAfterMs / 1000)))
+        .send({ error: "too_many_attempts" });
+    }
+    // Counted before the Argon2 check, as in /auth/login.
+    const attempts = passwordChangeLimiter.recordFailure(actor.id);
     const user = await app.prisma.user.findUniqueOrThrow({ where: { id: actor.id } });
     if (!(await verifySecret(user.passwordHash, input.currentPassword))) {
       await audit(app.prisma, actor, "auth.password_change_failed", "user", actor.id);
+      if (attempts === env.LOGIN_MAX_FAILURES) {
+        await audit(app.prisma, actor, "auth.password_change_throttled", "user", actor.id, { ip: request.ip });
+      }
       return reply.status(401).send({ error: "invalid_current_password" });
     }
+    passwordChangeLimiter.reset(actor.id);
     const passwordHash = await hashSecret(input.newPassword);
     const updated = await runSuppressed(() =>
       app.prisma.user.update({ where: { id: actor.id }, data: { passwordHash, tokenVersion: { increment: 1 } } })

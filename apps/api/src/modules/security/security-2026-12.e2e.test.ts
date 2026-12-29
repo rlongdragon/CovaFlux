@@ -152,6 +152,49 @@ describe("users:write API tokens", () => {
   });
 });
 
+describe("PATCH /me/password throttling", () => {
+  const change = (auth: string, currentPassword: string, newPassword = "a-brand-new-password") =>
+    app.inject({ method: "PATCH", url: "/me/password", headers: bearer(auth), payload: { currentPassword, newPassword } });
+
+  it("returns 429 after repeated wrong current passwords", async () => {
+    const userId = await createUser("pw-guess");
+    const auth = await login("pw-guess", PASS("pw-guess"));
+    const statuses: number[] = [];
+    for (let i = 0; i < 7; i += 1) statuses.push((await change(auth, `wrong-guess-${i}`)).statusCode);
+    expect(statuses).toEqual([401, 401, 401, 401, 401, 429, 429]);
+
+    // The right password is refused as well while throttled.
+    const blocked = await change(auth, PASS("pw-guess"));
+    expect(blocked.statusCode).toBe(429);
+    expect(blocked.json()).toEqual({ error: "too_many_attempts" });
+    expect(Number(blocked.headers["retry-after"])).toBeGreaterThan(0);
+    await login("pw-guess", PASS("pw-guess"));
+    expect(await app.prisma.auditLog.count({ where: { action: "auth.password_change_failed", actorId: userId } })).toBe(5);
+    expect(await app.prisma.auditLog.count({ where: { action: "auth.password_change_throttled", actorId: userId } })).toBe(1);
+  });
+
+  it("cannot be bypassed with concurrent guesses", async () => {
+    await createUser("pw-burst");
+    const auth = await login("pw-burst", PASS("pw-burst"));
+    const results = await Promise.all(Array.from({ length: 12 }, (_, i) => change(auth, `wrong-guess-${i}`)));
+    const unauthorized = results.filter((res) => res.statusCode === 401).length;
+    expect(unauthorized).toBeLessThanOrEqual(5);
+    expect(results.filter((res) => res.statusCode === 429).length).toBe(12 - unauthorized);
+  });
+
+  it("forgets earlier failures after a successful change", async () => {
+    await createUser("pw-typo");
+    const auth = await login("pw-typo", PASS("pw-typo"));
+    expect((await change(auth, "wrong-guess-1")).statusCode).toBe(401);
+    expect((await change(auth, "wrong-guess-2")).statusCode).toBe(401);
+    const changed = await change(auth, PASS("pw-typo"), "pw-typo-second-password");
+    expect(changed.statusCode, changed.body).toBe(200);
+    const statuses: number[] = [];
+    for (let i = 0; i < 5; i += 1) statuses.push((await change(changed.json().token, `wrong-guess-${i}`)).statusCode);
+    expect(statuses).toEqual([401, 401, 401, 401, 401]);
+  });
+});
+
 describe("policy host aliases", () => {
   it("do not let same-named nodes of different owners share an ACL target", async () => {
     const aliceId = await createUser("alias-alice");

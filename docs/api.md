@@ -177,6 +177,23 @@ Response:
 
 For API tokens, `actor.type` is `api_token`.
 
+### `PATCH /me/password`
+
+Changes the calling user's password and revokes their other sessions.
+
+Auth: logged-in user (not available to API tokens).
+
+Body:
+
+```json
+{
+  "currentPassword": "current-password",
+  "newPassword": "minimum-8-chars"
+}
+```
+
+Response: `{ "ok": true, "token": "<new JWT>" }`. A wrong `currentPassword` returns `401 invalid_current_password`; after `LOGIN_MAX_FAILURES` wrong attempts for the account within `LOGIN_WINDOW_MS` the endpoint returns `429 too_many_attempts` with `Retry-After`.
+
 ## Users
 
 ### `GET /users`
