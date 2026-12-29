@@ -2,6 +2,16 @@ import { Prisma } from "@prisma/client";
 import type { PrismaClient } from "@prisma/client";
 import type { HeadscaleNode, HeadscalePolicy } from "../../services/headscale/HeadscaleClient.js";
 
+/**
+ * Host alias of a node in the generated policy. Node names are not unique
+ * (two users can each own a "laptop"), so the alias is derived from the
+ * Headscale node id instead. Headscale ids are decimal; any other character
+ * is replaced so the alias stays a plain host name (no "@", ":" or "/").
+ */
+export function policyHostAlias(headscaleNodeId: string) {
+  return `node-${headscaleNodeId.replace(/[^A-Za-z0-9-]/g, "-")}`;
+}
+
 export async function generatePolicy(prisma: PrismaClient, runtimeNodes: HeadscaleNode[] = []): Promise<HeadscalePolicy> {
   const now = new Date();
   const users = await prisma.user.findMany({ where: { disabledAt: null }, orderBy: { username: "asc" } });
@@ -37,13 +47,23 @@ export async function generatePolicy(prisma: PrismaClient, runtimeNodes: Headsca
     aclMap.get(src)?.add(dst);
   };
 
+  // One alias per node: a shared alias would point the ACLs of both nodes at
+  // whichever address was written last, so refuse to generate such a policy.
+  const nodeIdByAlias = new Map<string, string>();
+
   for (const node of nodes) {
+    const policyHost = policyHostAlias(node.headscaleNodeId);
+    const aliasHolder = nodeIdByAlias.get(policyHost);
+    if (aliasHolder !== undefined) {
+      throw new Error(`Policy host alias collision: Headscale nodes "${aliasHolder}" and "${node.headscaleNodeId}" both map to "${policyHost}"`);
+    }
+    nodeIdByAlias.set(policyHost, node.headscaleNodeId);
+
     const runtime = runtimeById.get(node.headscaleNodeId);
     // An expired node must not stay addressable through hosts/ACL entries.
     if (runtime?.expired) continue;
     const isExitNode = runtime?.isExitNode ?? node.isExitNode;
     const isExitNodeApproved = runtime?.isExitNodeApproved ?? false;
-    const policyHost = node.givenName ?? node.name;
     const hostAddress = runtime?.ipAddresses.find((address) => address.includes(".")) ?? runtime?.ipAddresses[0];
     if (!hostAddress) continue;
 

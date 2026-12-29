@@ -644,7 +644,7 @@ Auth: `policy:read`.
 
 The generated policy includes:
 
-- `hosts`: Headscale node names mapped to live Tailscale IPs.
+- `hosts`: one alias per node, `node-<Headscale node id>`, mapped to its live Tailscale IP. Node names are not unique across users, so they are not used as aliases.
 - `groups`: one per active CovaFlux user.
 - `acls`: node owner access and active share-based access.
 

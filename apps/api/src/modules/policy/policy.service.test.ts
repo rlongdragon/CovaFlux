@@ -58,9 +58,9 @@ describe("applyCurrentPolicy", () => {
   it("skips applying when onlyIfChanged sees the same policy", async () => {
     const prisma = createPrismaMock();
     const headscale = createHeadscaleMock({
-      acls: [{ action: "accept", src: ["alice@"], dst: ["alice-node:*", "alice@:*"] }],
+      acls: [{ action: "accept", src: ["alice@"], dst: ["alice@:*", "node-1:*"] }],
       groups: { "group:alice": ["alice@"] },
-      hosts: { "alice-node": "100.64.0.10" }
+      hosts: { "node-1": "100.64.0.10" }
     });
 
     await expect(applyCurrentPolicy(prisma, headscale, undefined, { runtimeNodes, skipSync: true, onlyIfChanged: true })).resolves.toBeNull();
@@ -76,9 +76,9 @@ describe("applyCurrentPolicy", () => {
       version: 1
     });
     expect(headscale.applyPolicy).toHaveBeenCalledWith({
-      acls: [{ action: "accept", src: ["alice@"], dst: ["alice-node:*", "alice@:*"] }],
+      acls: [{ action: "accept", src: ["alice@"], dst: ["alice@:*", "node-1:*"] }],
       groups: { "group:alice": ["alice@"] },
-      hosts: { "alice-node": "100.64.0.10" }
+      hosts: { "node-1": "100.64.0.10" }
     });
   });
 });

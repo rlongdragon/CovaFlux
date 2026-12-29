@@ -79,9 +79,9 @@ describe("reconcilePolicyOnce", () => {
     // Matches what generatePolicy will produce for the mocked alice node:
     // owner ACL + self-access baseline.
     const headscale = createHeadscaleMock({
-      hosts: { "alice-node": "100.64.0.10" },
+      hosts: { "node-1": "100.64.0.10" },
       groups: { "group:alice": ["alice@"] },
-      acls: [{ action: "accept", src: ["alice@"], dst: ["alice-node:*", "alice@:*"] }]
+      acls: [{ action: "accept", src: ["alice@"], dst: ["alice@:*", "node-1:*"] }]
     });
 
     const result = await reconcilePolicyOnce(prisma, headscale);

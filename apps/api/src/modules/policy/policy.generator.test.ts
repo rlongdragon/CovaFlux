@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { generatePolicy } from "./policy.generator.js";
+import { generatePolicy, policyHostAlias } from "./policy.generator.js";
 
 describe("generatePolicy", () => {
   it("generates deterministic whole-node ACL rules", async () => {
@@ -42,17 +42,72 @@ describe("generatePolicy", () => {
       expired: false
     }])).resolves.toEqual({
       hosts: {
-        "alice-node": "100.64.0.10"
+        "node-1": "100.64.0.10"
       },
       groups: {
         "group:alice": ["alice@"],
         "group:bob": ["bob@"]
       },
       acls: [
-        { action: "accept", src: ["alice@"], dst: ["alice-node:*", "alice@:*"] },
-        { action: "accept", src: ["bob@"], dst: ["alice-node:*", "bob@:*"] }
+        { action: "accept", src: ["alice@"], dst: ["alice@:*", "node-1:*"] },
+        { action: "accept", src: ["bob@"], dst: ["bob@:*", "node-1:*"] }
       ]
     });
+  });
+
+  it("keeps same-named nodes of different owners apart", async () => {
+    const sameNamedNode = (headscaleNodeId: string, owner: string) => ({
+      headscaleNodeId,
+      name: "laptop",
+      givenName: "laptop",
+      owner: { username: owner },
+      shares: []
+    });
+    const runtimeNode = (id: string, userName: string, address: string) => ({
+      id,
+      userName,
+      name: "laptop",
+      givenName: "laptop",
+      ipAddresses: [address],
+      advertisedRoutes: [],
+      approvedRoutes: [],
+      isExitNode: false,
+      isExitNodeApproved: false,
+      online: true,
+      expired: false
+    });
+    const prisma = {
+      user: {
+        findMany: async () => [
+          { id: "u1", username: "alice", disabledAt: null },
+          { id: "u2", username: "bob", disabledAt: null }
+        ]
+      },
+      node: {
+        findMany: async () => [sameNamedNode("1", "alice"), sameNamedNode("2", "bob")]
+      }
+    } as never;
+
+    const policy = await generatePolicy(prisma, [runtimeNode("1", "alice", "100.64.0.10"), runtimeNode("2", "bob", "100.64.0.11")]);
+
+    expect(policy.hosts).toEqual({ "node-1": "100.64.0.10", "node-2": "100.64.0.11" });
+    expect(policy.acls).toEqual([
+      { action: "accept", src: ["alice@"], dst: ["alice@:*", "node-1:*"] },
+      { action: "accept", src: ["bob@"], dst: ["bob@:*", "node-2:*"] }
+    ]);
+  });
+
+  it("refuses to generate a policy when two nodes map to one alias", async () => {
+    expect(policyHostAlias("42")).toBe("node-42");
+    expect(policyHostAlias("mocknode_a/b")).toBe("node-mocknode-a-b");
+
+    const node = (headscaleNodeId: string, owner: string) => ({ headscaleNodeId, name: "n", givenName: "n", owner: { username: owner }, shares: [] });
+    const prisma = {
+      user: { findMany: async () => [] },
+      node: { findMany: async () => [node("a_b", "alice"), node("a-b", "bob")] }
+    } as never;
+
+    await expect(generatePolicy(prisma, [])).rejects.toThrow(/alias collision/);
   });
 
   it("emits a self-access ACL for users whose joined node is not yet in the DB", async () => {

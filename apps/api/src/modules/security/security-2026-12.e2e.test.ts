@@ -1,0 +1,91 @@
+import { execSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { FastifyInstance } from "fastify";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { MockHeadscaleClient } from "../../services/headscale/MockHeadscaleClient.js";
+import { policyHostAlias } from "../policy/policy.generator.js";
+
+/**
+ * Regression tests for the 2026-12-30 security review.
+ */
+
+let app: FastifyInstance;
+let tmpDir: string;
+let adminAuth: string;
+
+const ADMIN_PASS = "security-admin-pass";
+const PASS = (label: string) => `${label}-pass-12345`;
+
+function bearer(token: string) {
+  return { authorization: `Bearer ${token}` };
+}
+
+async function login(username: string, password: string) {
+  const res = await app.inject({ method: "POST", url: "/auth/login", payload: { username, password } });
+  expect(res.statusCode, res.body).toBe(200);
+  return res.json().token as string;
+}
+
+async function createUser(username: string, role: "admin" | "user" = "user") {
+  const res = await app.inject({ method: "POST", url: "/users", headers: bearer(adminAuth), payload: { username, password: PASS(username), role } });
+  expect(res.statusCode, res.body).toBe(200);
+  return res.json().id as string;
+}
+
+/** Registers a node for the owner and returns its database row. */
+async function registerNode(ownerId: string, ownerAuth: string, nodeName: string) {
+  const key = await app.inject({ method: "POST", url: "/nodes/register-key", headers: bearer(ownerAuth), payload: { nodeName } });
+  expect(key.statusCode, key.body).toBe(200);
+  const sync = await app.inject({ method: "POST", url: "/nodes/sync", headers: bearer(adminAuth) });
+  expect(sync.statusCode, sync.body).toBe(200);
+  return app.prisma.node.findFirstOrThrow({ where: { name: nodeName, ownerUserId: ownerId } });
+}
+
+beforeAll(async () => {
+  tmpDir = mkdtempSync(join(tmpdir(), "covaflux-security-2026-12-e2e-"));
+  process.env.DATABASE_URL = `file:${join(tmpDir, "test.db")}`;
+  process.env.HEADSCALE_CLIENT_MODE = "mock";
+  process.env.POLICY_RECONCILE_INTERVAL_MS = "0";
+  process.env.JWT_SECRET = "security-test-secret-at-least-32-chars";
+  process.env.BOOTSTRAP_ADMIN_USERNAME = "admin";
+  process.env.BOOTSTRAP_ADMIN_PASSWORD = ADMIN_PASS;
+  process.env.LOGIN_MAX_FAILURES = "5";
+  execSync("npx prisma migrate deploy", { cwd: process.cwd(), env: process.env, stdio: "ignore" });
+
+  const { buildApp } = await import("../../app.js");
+  app = await buildApp();
+  await app.ready();
+  adminAuth = await login("admin", ADMIN_PASS);
+}, 60000);
+
+afterAll(async () => {
+  await app?.close();
+  if (tmpDir) rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+});
+
+describe("policy host aliases", () => {
+  it("do not let same-named nodes of different owners share an ACL target", async () => {
+    const aliceId = await createUser("alias-alice");
+    const bobId = await createUser("alias-bob");
+    const aliceNode = await registerNode(aliceId, await login("alias-alice", PASS("alias-alice")), "laptop");
+    const bobNode = await registerNode(bobId, await login("alias-bob", PASS("alias-bob")), "laptop");
+    const aliceAlias = policyHostAlias(aliceNode.headscaleNodeId);
+    const bobAlias = policyHostAlias(bobNode.headscaleNodeId);
+    expect(aliceAlias).not.toBe(bobAlias);
+
+    const mock = app.headscale as MockHeadscaleClient;
+    const live = await mock.getPolicy();
+    const addressOf = async (headscaleNodeId: string) => (await mock.listNodes()).find((node) => node.id === headscaleNodeId)?.ipAddresses[0];
+    expect(live.hosts?.[aliceAlias]).toBe(await addressOf(aliceNode.headscaleNodeId));
+    expect(live.hosts?.[bobAlias]).toBe(await addressOf(bobNode.headscaleNodeId));
+    expect(live.hosts?.[aliceAlias]).not.toBe(live.hosts?.[bobAlias]);
+
+    const dstOf = (username: string) => live.acls.find((acl) => acl.src.includes(`${username}@`))?.dst ?? [];
+    expect(dstOf("alias-alice")).toContain(`${aliceAlias}:*`);
+    expect(dstOf("alias-alice")).not.toContain(`${bobAlias}:*`);
+    expect(dstOf("alias-bob")).toContain(`${bobAlias}:*`);
+    expect(dstOf("alias-bob")).not.toContain(`${aliceAlias}:*`);
+  });
+});

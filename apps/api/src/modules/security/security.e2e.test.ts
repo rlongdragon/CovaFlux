@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { MockHeadscaleClient } from "../../services/headscale/MockHeadscaleClient.js";
+import { policyHostAlias } from "../policy/policy.generator.js";
 
 /**
  * Regression tests for the 2026-10-24 security audit (CF-xx ids).
@@ -242,7 +243,8 @@ describe("CF-07 policy fail-open", () => {
     await reconcilePolicyOnce(app.prisma, app.headscale);
     const live = await mock.getPolicy();
     const targetAcl = live.acls.find((acl) => acl.src.includes("revoke-target@"));
-    expect(targetAcl?.dst ?? []).not.toContain("revoke-node:*");
+    expect(live.hosts ?? {}).toHaveProperty(policyHostAlias(node.headscaleNodeId));
+    expect(targetAcl?.dst ?? []).not.toContain(`${policyHostAlias(node.headscaleNodeId)}:*`);
   });
 });
 
@@ -286,7 +288,7 @@ describe("CF-08 node ownership", () => {
     expect(secondRes.statusCode, secondRes.body).toBe(200);
     // The policy applied last was generated after the stale sync finished.
     const live = await mock.getPolicy();
-    expect(live.hosts ?? {}).not.toHaveProperty("sync-race-node");
+    expect(live.hosts ?? {}).not.toHaveProperty(policyHostAlias(node.headscaleNodeId));
   });
 });
 
@@ -347,11 +349,13 @@ describe("share listings", () => {
 describe("CF-13 expired nodes", () => {
   it("drops an expired node from generated hosts and ACLs", async () => {
     const node = await registerNode(adminAuth, "expiring-node");
+    const alias = policyHostAlias(node.headscaleNodeId);
+    expect((await (app.headscale as MockHeadscaleClient).getPolicy()).hosts ?? {}).toHaveProperty(alias);
     const expire = await app.inject({ method: "POST", url: `/nodes/${node.id}/expire`, headers: bearer(adminAuth) });
     expect(expire.statusCode, expire.body).toBe(200);
     const live = await (app.headscale as MockHeadscaleClient).getPolicy();
-    expect(live.hosts ?? {}).not.toHaveProperty("expiring-node");
-    expect(JSON.stringify(live.acls)).not.toContain("expiring-node:*");
+    expect(live.hosts ?? {}).not.toHaveProperty(alias);
+    expect(JSON.stringify(live.acls)).not.toContain(`${alias}:*`);
   });
 });
 
