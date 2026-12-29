@@ -286,6 +286,22 @@ describe("audit log for user changes", () => {
   });
 });
 
+describe("malformed JSON bodies", () => {
+  it("are rejected with 400 instead of a 500", async () => {
+    for (const body of ['{"username":', "{not json}", '{"username":"admin","password":"x"}}']) {
+      const res = await app.inject({ method: "POST", url: "/auth/login", headers: { "content-type": "application/json" }, payload: body });
+      expect(res.statusCode, body).toBe(400);
+      expect(res.json()).toEqual({ error: "invalid_json", message: "Request body is not valid JSON." });
+    }
+
+    // Empty and well-formed bodies behave as before.
+    const empty = await app.inject({ method: "POST", url: "/auth/login", headers: { "content-type": "application/json" }, payload: "" });
+    expect(empty.statusCode).toBe(400);
+    expect(empty.json().error).toBe("validation_error");
+    await login("admin", ADMIN_PASS);
+  });
+});
+
 describe("policy host aliases", () => {
   it("do not let same-named nodes of different owners share an ACL target", async () => {
     const aliceId = await createUser("alias-alice");

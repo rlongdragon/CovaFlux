@@ -78,6 +78,15 @@ Validation errors return HTTP `400` with Zod issue details:
 }
 ```
 
+A request body that is not valid JSON returns HTTP `400`:
+
+```json
+{
+  "error": "invalid_json",
+  "message": "Request body is not valid JSON."
+}
+```
+
 Authentication failures return HTTP `401`:
 
 ```json

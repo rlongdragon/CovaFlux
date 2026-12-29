@@ -19,6 +19,7 @@ import { auditLogsRoutes } from "./modules/audit-logs/audit-logs.routes.js";
 import { settingsRoutes } from "./modules/settings/settings.routes.js";
 import { bootstrapAdmin } from "./modules/users/users.service.js";
 import { reconcilePolicyOnce, startPolicyReconciler } from "./modules/policy/policyReconciler.js";
+import { httpError } from "./utils/httpError.js";
 import { redactUrlSecrets, serializeRequestForLog } from "./utils/logRedaction.js";
 import { verifyAgainstDummy } from "./utils/secrets.js";
 
@@ -62,11 +63,15 @@ export async function buildApp(options: BuildAppOptions = {}) {
         return;
       }
 
+      let parsed: unknown;
       try {
-        done(null, JSON.parse(text));
-      } catch (error) {
-        done(error as Error);
+        parsed = JSON.parse(text);
+      } catch {
+        // A SyntaxError has no status code and would surface as a 500.
+        done(httpError(400, "invalid_json", "Request body is not valid JSON."));
+        return;
       }
+      done(null, parsed);
     }
   );
   // Auth is a bearer header, never a cookie, so credentials are not needed.
