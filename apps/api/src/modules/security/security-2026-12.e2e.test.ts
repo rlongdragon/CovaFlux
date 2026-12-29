@@ -250,6 +250,42 @@ describe("invite tokens in request logs", () => {
   });
 });
 
+describe("audit log for user changes", () => {
+  const lastAudit = async (action: string, resourceId: string) => {
+    const row = await app.prisma.auditLog.findFirstOrThrow({ where: { action, resourceId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] });
+    return { metadataJson: row.metadataJson, metadata: JSON.parse(row.metadataJson) };
+  };
+
+  it("records the created role and what an update changed, never the password", async () => {
+    const userId = await createUser("audited-user");
+    expect((await lastAudit("user.created", userId)).metadata).toEqual({ username: "audited-user", role: "user" });
+    const adminId = await createUser("audited-admin", "admin");
+    expect((await lastAudit("user.created", adminId)).metadata).toEqual({ username: "audited-admin", role: "admin" });
+
+    const patch = (payload: Record<string, unknown>) => app.inject({ method: "PATCH", url: `/users/${userId}`, headers: bearer(adminAuth), payload });
+
+    expect((await patch({ role: "admin", password: "audited-new-password-1" })).statusCode).toBe(200);
+    const promoted = await lastAudit("user.updated", userId);
+    expect(promoted.metadata).toEqual({ changed: ["role", "password"], role: { from: "user", to: "admin" }, passwordChanged: true });
+    expect(promoted.metadataJson).not.toContain("audited-new-password-1");
+    expect(promoted.metadataJson).not.toContain("$argon2");
+
+    expect((await patch({ disabled: true, role: "user" })).statusCode).toBe(200);
+    expect((await lastAudit("user.updated", userId)).metadata).toEqual({
+      changed: ["role", "disabled"],
+      role: { from: "admin", to: "user" },
+      disabled: { from: false, to: true }
+    });
+
+    expect((await patch({ disabled: false })).statusCode).toBe(200);
+    expect((await lastAudit("user.updated", userId)).metadata).toEqual({ changed: ["disabled"], disabled: { from: true, to: false } });
+
+    // Fields sent with their current value are not reported as changes.
+    expect((await patch({ role: "user", disabled: false })).statusCode).toBe(200);
+    expect((await lastAudit("user.updated", userId)).metadata).toEqual({ changed: [] });
+  });
+});
+
 describe("policy host aliases", () => {
   it("do not let same-named nodes of different owners share an ACL target", async () => {
     const aliceId = await createUser("alias-alice");

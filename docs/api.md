@@ -771,6 +771,8 @@ Auth: `policy:read`.
 
 Response: array of audit log records.
 
+`user.created` records the username and role. `user.updated` records which of `role`, `disabled` and `password` changed, with the old and new role and disabled state; a password change is recorded as `passwordChanged: true`, never the password.
+
 ## Operational Notes
 
 ### Headscale Policy Application

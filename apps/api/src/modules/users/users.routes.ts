@@ -56,7 +56,7 @@ export async function usersRoutes(app: FastifyInstance) {
       },
       select: { id: true, username: true, role: true, headscaleUserName: true, disabledAt: true, createdAt: true }
     });
-    await audit(app.prisma, actor, "user.created", "user", user.id);
+    await audit(app.prisma, actor, "user.created", "user", user.id, { username: user.username, role: user.role });
     return user;
   });
 
@@ -93,7 +93,21 @@ export async function usersRoutes(app: FastifyInstance) {
         },
         select: { id: true, username: true, role: true, disabledAt: true, updatedAt: true }
       });
-      await audit(app.prisma, actor, "user.updated", "user", id);
+      // What changed, with old and new values. The password itself is never
+      // recorded, only the fact that it was replaced.
+      const wasDisabled = Boolean(target.disabledAt);
+      const isDisabled = Boolean(user.disabledAt);
+      const metadata = {
+        changed: [
+          ...(user.role !== target.role ? ["role"] : []),
+          ...(isDisabled !== wasDisabled ? ["disabled"] : []),
+          ...(passwordHash ? ["password"] : [])
+        ],
+        ...(user.role !== target.role ? { role: { from: target.role, to: user.role } } : {}),
+        ...(isDisabled !== wasDisabled ? { disabled: { from: wasDisabled, to: isDisabled } } : {}),
+        ...(passwordHash ? { passwordChanged: true } : {})
+      };
+      await audit(app.prisma, actor, "user.updated", "user", id, metadata);
       return user;
     });
   });
