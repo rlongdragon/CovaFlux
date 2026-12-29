@@ -35,6 +35,8 @@ password: change-me-password
 
 Production (`NODE_ENV=production`) refuses to start with this password, a published `JWT_SECRET`, or `CORS_ORIGINS=*`. An existing admin that still uses a published default password is switched to `BOOTSTRAP_ADMIN_PASSWORD` at startup.
 
+The API refuses to demote or disable the last enabled admin. If a database nevertheless has no enabled admin at startup, the `BOOTSTRAP_ADMIN_USERNAME` account is created, or, when it already exists, made an enabled admin again with `BOOTSTRAP_ADMIN_PASSWORD`.
+
 ## Exit Nodes
 
 A node must first advertise `0.0.0.0/0` and/or `::/0` (for example with `tailscale up --advertise-exit-node`). A CovaFlux administrator can then approve or disable those default routes from the web console or through:

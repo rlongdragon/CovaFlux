@@ -176,3 +176,80 @@ describe("policy host aliases", () => {
     expect(dstOf("alias-bob")).not.toContain(`${aliceAlias}:*`);
   });
 });
+
+// Keep this block last: it disables administrators and has to repair the
+// database before anything else could use adminAuth.
+describe("last administrator", () => {
+  const enabledAdmins = () => app.prisma.user.findMany({ where: { role: "admin", disabledAt: null }, orderBy: { createdAt: "asc" } });
+
+  it("cannot be demoted or disabled through the API", async () => {
+    const bootstrap = await app.prisma.user.findUniqueOrThrow({ where: { username: "admin" } });
+    for (const admin of await enabledAdmins()) {
+      if (admin.id === bootstrap.id) continue;
+      const res = await app.inject({ method: "DELETE", url: `/users/${admin.id}`, headers: bearer(adminAuth) });
+      expect(res.statusCode, res.body).toBe(200);
+    }
+    expect((await enabledAdmins()).map((admin) => admin.username)).toEqual(["admin"]);
+
+    const refused = { error: "last_admin", message: expect.any(String) };
+    for (const payload of [{ role: "user" }, { disabled: true }, { role: "user", disabled: true }]) {
+      const res = await app.inject({ method: "PATCH", url: `/users/${bootstrap.id}`, headers: bearer(adminAuth), payload });
+      expect(res.statusCode, JSON.stringify(payload)).toBe(409);
+      expect(res.json()).toEqual(refused);
+    }
+    const disable = await app.inject({ method: "DELETE", url: `/users/${bootstrap.id}`, headers: bearer(adminAuth) });
+    expect(disable.statusCode).toBe(409);
+    expect(disable.json()).toEqual(refused);
+    expect((await enabledAdmins()).map((admin) => admin.username)).toEqual(["admin"]);
+    expect((await app.inject({ method: "GET", url: "/me", headers: bearer(adminAuth) })).statusCode).toBe(200);
+
+    // With a second admin the first one may go.
+    const secondId = await createUser("second-admin", "admin");
+    const demoteSecond = await app.inject({ method: "PATCH", url: `/users/${secondId}`, headers: bearer(adminAuth), payload: { role: "user" } });
+    expect(demoteSecond.statusCode, demoteSecond.body).toBe(200);
+  });
+
+  it("survives concurrent requests that each remove a different admin", async () => {
+    await createUser("race-admin-a", "admin");
+    await createUser("race-admin-b", "admin");
+    const admins = await enabledAdmins();
+    expect(admins).toHaveLength(3);
+
+    const results = await Promise.all(admins.map((admin) => app.inject({ method: "DELETE", url: `/users/${admin.id}`, headers: bearer(adminAuth) })));
+    expect(results.filter((res) => res.statusCode === 200).length).toBeLessThanOrEqual(2);
+    expect((await enabledAdmins()).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("is restored at startup instead of crashing on the existing bootstrap username", async () => {
+    const { bootstrapAdmin } = await import("../users/users.service.js");
+    const { hashSecret } = await import("../../utils/secrets.js");
+    const bootstrap = await app.prisma.user.findUniqueOrThrow({ where: { username: "admin" } });
+
+    // A database left without any usable admin (older release, manual edit):
+    // the bootstrap account is a disabled member with an unknown password.
+    await app.prisma.user.updateMany({ where: { role: "admin" }, data: { disabledAt: new Date() } });
+    await app.prisma.user.update({ where: { id: bootstrap.id }, data: { role: "user", disabledAt: new Date(), passwordHash: await hashSecret("some-forgotten-password") } });
+    expect(await enabledAdmins()).toHaveLength(0);
+
+    await bootstrapAdmin(app.prisma, app.headscale);
+
+    const restored = await app.prisma.user.findUniqueOrThrow({ where: { id: bootstrap.id } });
+    expect(restored.role).toBe("admin");
+    expect(restored.disabledAt).toBeNull();
+    expect(restored.tokenVersion).toBeGreaterThan(bootstrap.tokenVersion);
+    expect((await enabledAdmins()).map((admin) => admin.username)).toEqual(["admin"]);
+    expect(await app.prisma.auditLog.count({ where: { action: "user.bootstrap_admin_restored", resourceId: bootstrap.id } })).toBe(1);
+    adminAuth = await login("admin", ADMIN_PASS);
+
+    // A disabled admin does not count as "an admin exists" either.
+    await app.prisma.user.update({ where: { id: bootstrap.id }, data: { disabledAt: new Date() } });
+    await bootstrapAdmin(app.prisma, app.headscale);
+    expect((await app.prisma.user.findUniqueOrThrow({ where: { id: bootstrap.id } })).disabledAt).toBeNull();
+    adminAuth = await login("admin", ADMIN_PASS);
+
+    // And with a working admin it leaves everything alone.
+    const before = await app.prisma.user.findUniqueOrThrow({ where: { id: bootstrap.id } });
+    await bootstrapAdmin(app.prisma, app.headscale);
+    expect(await app.prisma.user.findUniqueOrThrow({ where: { id: bootstrap.id } })).toEqual(before);
+  });
+});

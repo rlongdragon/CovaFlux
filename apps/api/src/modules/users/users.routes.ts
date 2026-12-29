@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { createUserSchema, updateUserSchema } from "@covaflux/shared";
 import { audit } from "../../utils/audit.js";
 import { httpError } from "../../utils/httpError.js";
+import { userLock } from "../../utils/lock.js";
 import { hashSecret } from "../../utils/secrets.js";
 
 /**
@@ -11,6 +12,17 @@ import { hashSecret } from "../../utils/secrets.js";
  */
 function tokenCannotManageAdmins() {
   return httpError(403, "token_cannot_manage_admins", "API tokens cannot create, promote or modify administrator accounts.");
+}
+
+/**
+ * Refuses a change that takes `target` out of the set of enabled admins when
+ * it is the only one left: nobody could manage the instance afterwards. Must
+ * be called while holding userLock, together with the update it guards.
+ */
+async function assertNotLastAdmin(app: FastifyInstance, target: { id: string; role: string; disabledAt: Date | null }) {
+  if (target.role !== "admin" || target.disabledAt) return;
+  const otherAdmins = await app.prisma.user.count({ where: { role: "admin", disabledAt: null, id: { not: target.id } } });
+  if (otherAdmins === 0) throw httpError(409, "last_admin", "At least one enabled administrator must remain.");
 }
 
 export async function usersRoutes(app: FastifyInstance) {
@@ -61,33 +73,41 @@ export async function usersRoutes(app: FastifyInstance) {
     const actor = await app.requireScope(request, "users:write");
     const { id } = request.params as { id: string };
     const input = updateUserSchema.parse(request.body);
-    const target = await app.prisma.user.findUniqueOrThrow({ where: { id } });
-    if (actor.type === "api_token") {
-      const changesAccount = input.password !== undefined || input.role !== undefined || input.disabled !== undefined;
-      if (input.role === "admin" || (target.role === "admin" && changesAccount)) throw tokenCannotManageAdmins();
-    }
-    const revokeSessions = input.password !== undefined || input.disabled === true || input.role !== undefined;
-    const user = await app.prisma.user.update({
-      where: { id },
-      data: {
-        role: input.role,
-        passwordHash: input.password ? await hashSecret(input.password) : undefined,
-        disabledAt: input.disabled === undefined ? undefined : input.disabled ? new Date() : null,
-        tokenVersion: revokeSessions ? { increment: 1 } : undefined
-      },
-      select: { id: true, username: true, role: true, disabledAt: true, updatedAt: true }
+    const passwordHash = input.password ? await hashSecret(input.password) : undefined;
+    return userLock.runExclusive(async () => {
+      const target = await app.prisma.user.findUniqueOrThrow({ where: { id } });
+      if (actor.type === "api_token") {
+        const changesAccount = input.password !== undefined || input.role !== undefined || input.disabled !== undefined;
+        if (input.role === "admin" || (target.role === "admin" && changesAccount)) throw tokenCannotManageAdmins();
+      }
+      const staysEnabledAdmin = (input.role ?? target.role) === "admin" && !(input.disabled ?? Boolean(target.disabledAt));
+      if (!staysEnabledAdmin) await assertNotLastAdmin(app, target);
+      const revokeSessions = input.password !== undefined || input.disabled === true || input.role !== undefined;
+      const user = await app.prisma.user.update({
+        where: { id },
+        data: {
+          role: input.role,
+          passwordHash,
+          disabledAt: input.disabled === undefined ? undefined : input.disabled ? new Date() : null,
+          tokenVersion: revokeSessions ? { increment: 1 } : undefined
+        },
+        select: { id: true, username: true, role: true, disabledAt: true, updatedAt: true }
+      });
+      await audit(app.prisma, actor, "user.updated", "user", id);
+      return user;
     });
-    await audit(app.prisma, actor, "user.updated", "user", id);
-    return user;
   });
 
   app.delete("/users/:id", async (request) => {
     const actor = await app.requireScope(request, "users:write");
     const { id } = request.params as { id: string };
-    const target = await app.prisma.user.findUniqueOrThrow({ where: { id } });
-    if (actor.type === "api_token" && target.role === "admin") throw tokenCannotManageAdmins();
-    const user = await app.prisma.user.update({ where: { id }, data: { disabledAt: new Date(), tokenVersion: { increment: 1 } } });
-    await audit(app.prisma, actor, "user.disabled", "user", id);
-    return { ok: true, id: user.id };
+    return userLock.runExclusive(async () => {
+      const target = await app.prisma.user.findUniqueOrThrow({ where: { id } });
+      if (actor.type === "api_token" && target.role === "admin") throw tokenCannotManageAdmins();
+      await assertNotLastAdmin(app, target);
+      const user = await app.prisma.user.update({ where: { id }, data: { disabledAt: new Date(), tokenVersion: { increment: 1 } } });
+      await audit(app.prisma, actor, "user.disabled", "user", id);
+      return { ok: true, id: user.id };
+    });
   });
 }

@@ -34,3 +34,10 @@ export const policyLock = new Mutex();
  * from acting on a node mid-transfer.
  */
 export const nodeLock = new Mutex();
+
+/**
+ * Serializes user role/disable changes with the "is this the last enabled
+ * admin?" check, so two concurrent requests cannot each remove a different
+ * admin and leave none.
+ */
+export const userLock = new Mutex();

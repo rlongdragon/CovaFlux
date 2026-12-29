@@ -35,6 +35,8 @@ password: change-me-password
 
 正式環境（`NODE_ENV=production`）若使用這組密碼、公開過的 `JWT_SECRET` 或 `CORS_ORIGINS=*` 會拒絕啟動；既有 admin 若仍是公開的預設密碼，啟動時會改成 `BOOTSTRAP_ADMIN_PASSWORD`。
 
+API 會拒絕把最後一個啟用中的 admin 降級或停用。如果啟動時資料庫裡仍然沒有任何啟用中的 admin，會建立 `BOOTSTRAP_ADMIN_USERNAME` 帳號；帳號已經存在時，則把它恢復成啟用中的 admin，密碼改為 `BOOTSTRAP_ADMIN_PASSWORD`。
+
 ## Exit Node
 
 節點必須先宣告 `0.0.0.0/0` 和／或 `::/0`（例如執行 `tailscale up --advertise-exit-node`），再由 CovaFlux 管理員從 Web 管理介面核准或停用，亦可呼叫：

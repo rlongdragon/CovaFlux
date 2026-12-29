@@ -242,12 +242,13 @@ All fields are optional.
 Rules:
 
 - An API token cannot set `role` to `admin`, and cannot change the password, role or disabled state of an existing admin (`403 token_cannot_manage_admins`). Logged-in admins are not restricted.
+- The last enabled admin cannot be demoted or disabled (`409 last_admin`).
 
 ### `DELETE /users/:id`
 
 Disables a user by setting `disabledAt`.
 
-Auth: `users:write`. An API token cannot disable an admin (`403 token_cannot_manage_admins`).
+Auth: `users:write`. An API token cannot disable an admin (`403 token_cannot_manage_admins`), and the last enabled admin cannot be disabled (`409 last_admin`).
 
 Response:
 
