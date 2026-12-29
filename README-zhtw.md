@@ -33,6 +33,8 @@ username: admin
 password: change-me-password
 ```
 
+`npm run dev:api:local` 使用上面這組公開的帳號密碼和公開的 `JWT_SECRET`，所以只監聽 `127.0.0.1:12145`，預設也只接受開發用管理介面（`http://localhost:12146`、`http://127.0.0.1:12146`）從瀏覽器發出的請求。要允許其他來源請設定 `CORS_ORIGINS`；不要把這個 API 開放到網路上。
+
 正式環境（`NODE_ENV=production`）若使用這組密碼、公開過的 `JWT_SECRET` 或 `CORS_ORIGINS=*` 會拒絕啟動；既有 admin 若仍是公開的預設密碼，啟動時會改成 `BOOTSTRAP_ADMIN_PASSWORD`。
 
 API 會拒絕把最後一個啟用中的 admin 降級或停用。如果啟動時資料庫裡仍然沒有任何啟用中的 admin，會建立 `BOOTSTRAP_ADMIN_USERNAME` 帳號；帳號已經存在時，則把它恢復成啟用中的 admin，密碼改為 `BOOTSTRAP_ADMIN_PASSWORD`。

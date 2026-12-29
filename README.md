@@ -33,6 +33,8 @@ username: admin
 password: change-me-password
 ```
 
+`npm run dev:api:local` runs with these published credentials and a published `JWT_SECRET`, so it listens on `127.0.0.1:12145` only and by default accepts browser requests from the development console alone (`http://localhost:12146`, `http://127.0.0.1:12146`). Set `CORS_ORIGINS` to allow a different origin; do not expose this API on a network.
+
 Production (`NODE_ENV=production`) refuses to start with this password, a published `JWT_SECRET`, or `CORS_ORIGINS=*`. An existing admin that still uses a published default password is switched to `BOOTSTRAP_ADMIN_PASSWORD` at startup.
 
 The API refuses to demote or disable the last enabled admin. If a database nevertheless has no enabled admin at startup, the `BOOTSTRAP_ADMIN_USERNAME` account is created, or, when it already exists, made an enabled admin again with `BOOTSTRAP_ADMIN_PASSWORD`.
