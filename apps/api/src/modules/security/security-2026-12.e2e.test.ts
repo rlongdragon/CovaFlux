@@ -65,6 +65,41 @@ afterAll(async () => {
   if (tmpDir) rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
 });
 
+describe("POST /nodes/sync", () => {
+  it("returns only the caller's own nodes to a member", async () => {
+    const memberId = await createUser("sync-member");
+    const otherId = await createUser("sync-other");
+    const memberAuth = await login("sync-member", PASS("sync-member"));
+    const ownNode = await registerNode(memberId, memberAuth, "sync-member-node");
+    const otherNode = await registerNode(otherId, await login("sync-other", PASS("sync-other")), "sync-other-node");
+
+    const listed = await app.inject({ method: "GET", url: "/nodes", headers: bearer(memberAuth) });
+    const synced = await app.inject({ method: "POST", url: "/nodes/sync", headers: bearer(memberAuth) });
+    expect(synced.statusCode, synced.body).toBe(200);
+    const syncedIds = (synced.json().nodes as Array<{ id: string }>).map((node) => node.id);
+    expect(syncedIds).toEqual([ownNode.id]);
+    expect(syncedIds).toEqual((listed.json() as Array<{ id: string }>).map((node) => node.id));
+    expect(synced.json().count).toBe(1);
+    expect(synced.body).not.toContain(otherNode.id);
+    expect(synced.body).not.toContain(otherNode.nodeKey);
+  });
+
+  it("still returns every node to admins and nodes:write tokens", async () => {
+    const total = await app.prisma.node.count({ where: { deletedAt: null } });
+    expect(total).toBeGreaterThan(1);
+
+    const asAdmin = await app.inject({ method: "POST", url: "/nodes/sync", headers: bearer(adminAuth) });
+    expect(asAdmin.json().count).toBe(total);
+    expect(asAdmin.json().nodes).toHaveLength(total);
+
+    const token = await app.inject({ method: "POST", url: "/api-tokens", headers: bearer(adminAuth), payload: { name: "sync", scopes: ["nodes:write"] } });
+    const asToken = await app.inject({ method: "POST", url: "/nodes/sync", headers: { authorization: `Token ${token.json().token}` } });
+    expect(asToken.statusCode, asToken.body).toBe(200);
+    expect(asToken.json().count).toBe(total);
+    expect(asToken.json().nodes).toHaveLength(total);
+  });
+});
+
 describe("policy host aliases", () => {
   it("do not let same-named nodes of different owners share an ACL target", async () => {
     const aliceId = await createUser("alias-alice");

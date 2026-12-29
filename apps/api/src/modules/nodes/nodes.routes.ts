@@ -12,12 +12,22 @@ function canManageNode(actor: Awaited<ReturnType<FastifyInstance["requireAuth"]>
   return actor.type === "user" && (actor.role === "admin" || actor.id === nodeOwnerUserId);
 }
 
+/**
+ * Node listings are limited to the caller's own nodes unless the caller is an
+ * admin or an API token. Returns the owner id to filter on, or undefined when
+ * the caller may see every node.
+ */
+function listingOwnerId(actor: Awaited<ReturnType<FastifyInstance["requireAuth"]>>) {
+  return actor.type === "user" && actor.role !== "admin" ? actor.id : undefined;
+}
+
 export async function nodesRoutes(app: FastifyInstance) {
   app.get("/nodes", async (request) => {
     const actor = await app.requireUserOrScope(request, "nodes:read");
     const syncResult = await syncHeadscaleNodes(app.prisma, app.headscale, actor);
     await applyCurrentPolicy(app.prisma, app.headscale, actor, { runtimeNodes: syncResult.runtimeNodes, skipSync: true, onlyIfChanged: true });
-    const where = actor.type === "user" && actor.role !== "admin" ? { ownerUserId: actor.id, deletedAt: null } : { deletedAt: null };
+    const ownerId = listingOwnerId(actor);
+    const where = ownerId ? { ownerUserId: ownerId, deletedAt: null } : { deletedAt: null };
     const nodes = await app.prisma.node.findMany({ where, include: { owner: { select: { id: true, username: true } } }, orderBy: { createdAt: "desc" } });
     const runtimeById = new Map(syncResult.runtimeNodes.map((node) => [node.id, node]));
     return nodes.map((node) => {
@@ -105,7 +115,11 @@ export async function nodesRoutes(app: FastifyInstance) {
     const actor = await app.requireUserOrScope(request, "nodes:write");
     const result = await syncHeadscaleNodes(app.prisma, app.headscale, actor, { auditAction: true });
     const policyVersion = await applyCurrentPolicy(app.prisma, app.headscale, actor, { runtimeNodes: result.runtimeNodes, skipSync: true, onlyIfChanged: true });
-    return { count: result.count, staleDeleted: result.staleDeleted, policyApplied: Boolean(policyVersion), nodes: result.nodes };
+    // Same visibility as GET /nodes: a member triggers the full sync but only
+    // gets their own nodes back.
+    const ownerId = listingOwnerId(actor);
+    const nodes = ownerId ? result.nodes.filter((node) => node.ownerUserId === ownerId) : result.nodes;
+    return { count: nodes.length, staleDeleted: result.staleDeleted, policyApplied: Boolean(policyVersion), nodes };
   });
 
   // Owner-guarded mutations run under nodeLock so the ownership check and the

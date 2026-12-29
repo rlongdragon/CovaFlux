@@ -333,6 +333,7 @@ Behavior:
 - Assigns owner by pending registration intent when available, then by matching Headscale username to CovaFlux `headscaleUserName`.
 - Marks local nodes missing from Headscale as deleted with `driftStatus: "deleted"`.
 - Applies the generated ACL policy to Headscale only when the synchronized node state changes the policy.
+- Admin users and API tokens receive every synchronized node. Non-admin users receive only their own nodes (the same set as `GET /nodes`), and `count` is the number of nodes returned.
 
 Response:
 
