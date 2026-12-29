@@ -1,7 +1,17 @@
 import type { FastifyInstance } from "fastify";
 import { createUserSchema, updateUserSchema } from "@covaflux/shared";
 import { audit } from "../../utils/audit.js";
+import { httpError } from "../../utils/httpError.js";
 import { hashSecret } from "../../utils/secrets.js";
+
+/**
+ * A users:write token manages ordinary accounts only. Letting it create an
+ * admin, promote a user, or reset, demote or disable an admin would make the
+ * scope equivalent to full admin access.
+ */
+function tokenCannotManageAdmins() {
+  return httpError(403, "token_cannot_manage_admins", "API tokens cannot create, promote or modify administrator accounts.");
+}
 
 export async function usersRoutes(app: FastifyInstance) {
   app.get("/users", async (request) => {
@@ -23,6 +33,7 @@ export async function usersRoutes(app: FastifyInstance) {
   app.post("/users", async (request) => {
     const actor = await app.requireScope(request, "users:write");
     const input = createUserSchema.parse(request.body);
+    if (actor.type === "api_token" && input.role === "admin") throw tokenCannotManageAdmins();
     await app.headscale.createUser({ name: input.username });
     const user = await app.prisma.user.create({
       data: {
@@ -50,6 +61,11 @@ export async function usersRoutes(app: FastifyInstance) {
     const actor = await app.requireScope(request, "users:write");
     const { id } = request.params as { id: string };
     const input = updateUserSchema.parse(request.body);
+    const target = await app.prisma.user.findUniqueOrThrow({ where: { id } });
+    if (actor.type === "api_token") {
+      const changesAccount = input.password !== undefined || input.role !== undefined || input.disabled !== undefined;
+      if (input.role === "admin" || (target.role === "admin" && changesAccount)) throw tokenCannotManageAdmins();
+    }
     const revokeSessions = input.password !== undefined || input.disabled === true || input.role !== undefined;
     const user = await app.prisma.user.update({
       where: { id },
@@ -68,6 +84,8 @@ export async function usersRoutes(app: FastifyInstance) {
   app.delete("/users/:id", async (request) => {
     const actor = await app.requireScope(request, "users:write");
     const { id } = request.params as { id: string };
+    const target = await app.prisma.user.findUniqueOrThrow({ where: { id } });
+    if (actor.type === "api_token" && target.role === "admin") throw tokenCannotManageAdmins();
     const user = await app.prisma.user.update({ where: { id }, data: { disabledAt: new Date(), tokenVersion: { increment: 1 } } });
     await audit(app.prisma, actor, "user.disabled", "user", id);
     return { ok: true, id: user.id };

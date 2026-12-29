@@ -100,6 +100,58 @@ describe("POST /nodes/sync", () => {
   });
 });
 
+describe("users:write API tokens", () => {
+  it("cannot create, promote or modify administrators", async () => {
+    const created = await app.inject({ method: "POST", url: "/api-tokens", headers: bearer(adminAuth), payload: { name: "users", scopes: ["users:write"] } });
+    expect(created.statusCode, created.body).toBe(200);
+    const tokenAuth = { authorization: `Token ${created.json().token}` };
+    const denied = { error: "token_cannot_manage_admins", message: expect.any(String) };
+
+    const mintAdmin = await app.inject({ method: "POST", url: "/users", headers: tokenAuth, payload: { username: "token-made-admin", password: PASS("token-made-admin"), role: "admin" } });
+    expect(mintAdmin.statusCode).toBe(403);
+    expect(mintAdmin.json()).toEqual(denied);
+    expect(await app.prisma.user.count({ where: { username: "token-made-admin" } })).toBe(0);
+
+    // Ordinary accounts stay manageable.
+    const member = await app.inject({ method: "POST", url: "/users", headers: tokenAuth, payload: { username: "token-made-user", password: PASS("token-made-user") } });
+    expect(member.statusCode, member.body).toBe(200);
+    const memberId = member.json().id as string;
+    const resetMember = await app.inject({ method: "PATCH", url: `/users/${memberId}`, headers: tokenAuth, payload: { password: "member-new-password", disabled: false, role: "user" } });
+    expect(resetMember.statusCode, resetMember.body).toBe(200);
+
+    const promote = await app.inject({ method: "PATCH", url: `/users/${memberId}`, headers: tokenAuth, payload: { role: "admin" } });
+    expect(promote.statusCode).toBe(403);
+    expect(promote.json()).toEqual(denied);
+    expect((await app.prisma.user.findUniqueOrThrow({ where: { id: memberId } })).role).toBe("user");
+
+    const adminId = await createUser("token-target-admin", "admin");
+    const before = await app.prisma.user.findUniqueOrThrow({ where: { id: adminId } });
+    for (const payload of [{ password: "attacker-chosen-password" }, { role: "user" }, { disabled: true }, { disabled: false }]) {
+      const res = await app.inject({ method: "PATCH", url: `/users/${adminId}`, headers: tokenAuth, payload });
+      expect(res.statusCode, JSON.stringify(payload)).toBe(403);
+      expect(res.json()).toEqual(denied);
+    }
+    const disable = await app.inject({ method: "DELETE", url: `/users/${adminId}`, headers: tokenAuth });
+    expect(disable.statusCode).toBe(403);
+    expect(disable.json()).toEqual(denied);
+    expect(await app.prisma.user.findUniqueOrThrow({ where: { id: adminId } })).toEqual(before);
+    await login("token-target-admin", PASS("token-target-admin"));
+
+    const disableMember = await app.inject({ method: "DELETE", url: `/users/${memberId}`, headers: tokenAuth });
+    expect(disableMember.statusCode, disableMember.body).toBe(200);
+  });
+
+  it("leave human administrators unrestricted", async () => {
+    const adminId = await createUser("human-made-admin", "admin");
+    const demote = await app.inject({ method: "PATCH", url: `/users/${adminId}`, headers: bearer(adminAuth), payload: { role: "user", password: "human-set-password" } });
+    expect(demote.statusCode, demote.body).toBe(200);
+    const promote = await app.inject({ method: "PATCH", url: `/users/${adminId}`, headers: bearer(adminAuth), payload: { role: "admin" } });
+    expect(promote.statusCode, promote.body).toBe(200);
+    const disable = await app.inject({ method: "DELETE", url: `/users/${adminId}`, headers: bearer(adminAuth) });
+    expect(disable.statusCode, disable.body).toBe(200);
+  });
+});
+
 describe("policy host aliases", () => {
   it("do not let same-named nodes of different owners share an ACL target", async () => {
     const aliceId = await createUser("alias-alice");

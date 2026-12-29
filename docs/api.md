@@ -211,6 +211,7 @@ Rules:
 - `username`: 2-64 chars, letters, numbers, `_`, `.`, `-`.
 - `password`: minimum 8 chars.
 - `role`: `admin` or `user`, defaults to `user`.
+- An API token cannot create an `admin` (`403 token_cannot_manage_admins`); that takes a logged-in admin.
 
 Response: created user without password hash.
 
@@ -238,11 +239,15 @@ Body:
 
 All fields are optional.
 
+Rules:
+
+- An API token cannot set `role` to `admin`, and cannot change the password, role or disabled state of an existing admin (`403 token_cannot_manage_admins`). Logged-in admins are not restricted.
+
 ### `DELETE /users/:id`
 
 Disables a user by setting `disabledAt`.
 
-Auth: `users:write`.
+Auth: `users:write`. An API token cannot disable an admin (`403 token_cannot_manage_admins`).
 
 Response:
 
