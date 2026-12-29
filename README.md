@@ -59,3 +59,16 @@ Only Caddy is published (80/443). It obtains TLS certificates and serves:
 - Headscale client login server: `https://$HEADSCALE_DOMAIN` (the Headscale management API, metrics and debug paths are not exposed)
 
 The Headscale runtime creates the API key CovaFlux uses, stores it in the `covaflux-secrets` volume (readable only by the two services), and rotates it after `HEADSCALE_API_KEY_ROTATE_AFTER_DAYS`; the API re-reads the file automatically. All containers run with a read-only root filesystem, `no-new-privileges`, dropped capabilities and memory/PID limits; application processes run as non-root users.
+
+### Reverse proxy and client addresses
+
+`TRUST_PROXY` tells the API which `X-Forwarded-For` entries it may take the client address from. That address keys the login throttle and is written to the audit log.
+
+| Value | Meaning |
+| --- | --- |
+| `false` (default) | The header is ignored; the client address is the TCP peer. |
+| `1`, `2`, ... | Number of reverse proxies in front of the API, each appending the address it saw. The compose file sets `1` for the bundled Caddy. |
+| `10.0.0.2,172.18.0.0/16` | Comma-separated proxy IPs/CIDRs; only those peers are trusted. |
+| `true` | Every entry is trusted, so the left-most one is used. A client can forge it unless the front proxy overwrites the header. Kept for compatibility. |
+
+A hop count is only correct while the API cannot be reached except through those proxies (the compose stack does not publish the API port). Caddy ignores an `X-Forwarded-For` header sent by a client it does not trust, so with another proxy in front of Caddy every client shows up as that proxy until Caddy is told to trust it (`trusted_proxies`) and `TRUST_PROXY` in `deploy/.env` is raised to match.

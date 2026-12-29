@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { readFileSync, statSync } from "node:fs";
+import { isIP } from "node:net";
 
 // Values that have ever shipped in this repository (compose files, README,
 // dev scripts). They are public, so production must never run with them.
@@ -9,6 +10,35 @@ export const KNOWN_DEFAULT_SECRETS = new Set([
   "change-this-jwt-secret-before-production",
   "change-me-password"
 ]);
+
+function isIpOrCidr(value: string) {
+  const [address, prefix, ...rest] = value.split("/");
+  const family = isIP(address);
+  if (family === 0 || rest.length > 0) return false;
+  if (prefix === undefined) return true;
+  return /^[0-9]{1,3}$/.test(prefix) && Number(prefix) <= (family === 4 ? 32 : 128);
+}
+
+/**
+ * TRUST_PROXY decides which X-Forwarded-For entries request.ip may come from:
+ * - "false": none, request.ip is the socket peer.
+ * - a hop count ("1", "2"): that many proxies sit in front of the API, each
+ *   appending the address it saw; request.ip is the entry the outermost of
+ *   them added.
+ * - a comma-separated list of proxy IPs/CIDRs: only those peers are trusted.
+ * - "true": every entry is trusted, so request.ip is the left-most one. A
+ *   client can forge that unless the front proxy overwrites the header; kept
+ *   for compatibility.
+ * Returns undefined for anything else.
+ */
+export function parseTrustProxy(raw: string): boolean | number | string[] | undefined {
+  const value = raw.trim().toLowerCase();
+  if (value === "false" || value === "0") return false;
+  if (value === "true") return true;
+  if (/^[0-9]{1,3}$/.test(value)) return Number(value);
+  const entries = value.split(",").map((entry) => entry.trim());
+  return entries.every(isIpOrCidr) ? entries : undefined;
+}
 
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -24,8 +54,16 @@ const envSchema = z.object({
   // accepted outside production only. Empty = same-origin only (no CORS).
   CORS_ORIGINS: z.string().default(""),
   // Set when the API sits behind a reverse proxy so request.ip (used by the
-  // login rate limiter) is the client address instead of the proxy's.
-  TRUST_PROXY: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
+  // login rate limiter) is the client address instead of the proxy's. See
+  // parseTrustProxy for the accepted values.
+  TRUST_PROXY: z.string().default("false").transform((value, ctx) => {
+    const parsed = parseTrustProxy(value);
+    if (parsed === undefined) {
+      ctx.addIssue({ code: "custom", message: "TRUST_PROXY must be false, true, a hop count (e.g. 1) or a comma-separated list of proxy IPs/CIDRs" });
+      return z.NEVER;
+    }
+    return parsed;
+  }),
   LOGIN_MAX_FAILURES: z.coerce.number().int().positive().default(10),
   LOGIN_WINDOW_MS: z.coerce.number().int().positive().default(15 * 60 * 1000),
   HEADSCALE_CLIENT_MODE: z.enum(["mock", "rest"]).default("mock"),

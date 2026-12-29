@@ -21,8 +21,20 @@ import { bootstrapAdmin } from "./modules/users/users.service.js";
 import { reconcilePolicyOnce, startPolicyReconciler } from "./modules/policy/policyReconciler.js";
 import { verifyAgainstDummy } from "./utils/secrets.js";
 
+/**
+ * Fastify does not apply a numeric trustProxy (it treats a bare hop count as
+ * "trust nothing"), so a hop count is passed as a trust function instead: the
+ * socket peer is hop 0, and the first `hops` addresses are taken to be our own
+ * proxies. With 1, request.ip is the right-most X-Forwarded-For entry, i.e.
+ * the address the proxy itself saw.
+ */
+export function fastifyTrustProxy(value: typeof env.TRUST_PROXY) {
+  if (typeof value !== "number") return value;
+  return (_address: string, hop: number) => hop < value;
+}
+
 export async function buildApp() {
-  const app = Fastify({ logger: true, trustProxy: env.TRUST_PROXY, bodyLimit: 256 * 1024 });
+  const app = Fastify({ logger: true, trustProxy: fastifyTrustProxy(env.TRUST_PROXY), bodyLimit: 256 * 1024 });
 
   registerErrorHandler(app);
   app.addContentTypeParser(

@@ -59,3 +59,16 @@ docker compose -f deploy/docker-compose.yml up -d --build
 - Headscale client login server：`https://$HEADSCALE_DOMAIN`（不對外開放 Headscale 管理 API、metrics、debug 路徑）
 
 Headscale runtime 會建立 CovaFlux 使用的 API key，存放在 `covaflux-secrets` volume（只有這兩個服務可讀），並在 `HEADSCALE_API_KEY_ROTATE_AFTER_DAYS` 後自動輪替；API 會自動重新讀取。所有容器皆為唯讀 root filesystem、`no-new-privileges`、移除 capabilities 並限制記憶體／PID；應用程式以非 root 使用者執行。
+
+### 反向代理與用戶端位址
+
+`TRUST_PROXY` 決定 API 可以從 `X-Forwarded-For` 的哪些項目取得用戶端位址。登入限流以這個位址為準，稽核紀錄也會寫入它。
+
+| 值 | 意義 |
+| --- | --- |
+| `false`（預設） | 忽略這個標頭，用戶端位址就是 TCP 連線的對端。 |
+| `1`、`2`…… | API 前面有幾層反向代理，每一層都會把自己看到的位址附加在後面。compose 檔針對內建的 Caddy 設為 `1`。 |
+| `10.0.0.2,172.18.0.0/16` | 以逗號分隔的代理 IP/CIDR，只信任這些對端。 |
+| `true` | 信任所有項目，因此採用最左邊那一個。除非最外層代理會覆寫這個標頭，否則用戶端可以偽造。僅為相容而保留。 |
+
+只有在 API 無法繞過這些代理直接連到時，層數才是正確的（compose 部署不會對外發布 API 連接埠）。Caddy 不會採信未受信任的用戶端送來的 `X-Forwarded-For`，所以在 Caddy 前面再加一層代理時，所有用戶端看起來都會是那台代理；要先讓 Caddy 信任它（`trusted_proxies`），再把 `deploy/.env` 的 `TRUST_PROXY` 調高到對應的層數。
