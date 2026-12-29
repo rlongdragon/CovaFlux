@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { MockHeadscaleClient } from "../../services/headscale/MockHeadscaleClient.js";
+import { redactUrlSecrets } from "../../utils/logRedaction.js";
 import { policyHostAlias } from "../policy/policy.generator.js";
 
 /**
@@ -14,6 +15,8 @@ import { policyHostAlias } from "../policy/policy.generator.js";
 let app: FastifyInstance;
 let tmpDir: string;
 let adminAuth: string;
+/** Every line the API logged, as written by the logger. */
+const logLines: string[] = [];
 
 const ADMIN_PASS = "security-admin-pass";
 const PASS = (label: string) => `${label}-pass-12345`;
@@ -55,7 +58,7 @@ beforeAll(async () => {
   execSync("npx prisma migrate deploy", { cwd: process.cwd(), env: process.env, stdio: "ignore" });
 
   const { buildApp } = await import("../../app.js");
-  app = await buildApp();
+  app = await buildApp({ logStream: { write: (line: string) => void logLines.push(line) } });
   await app.ready();
   adminAuth = await login("admin", ADMIN_PASS);
 }, 60000);
@@ -192,6 +195,58 @@ describe("PATCH /me/password throttling", () => {
     const statuses: number[] = [];
     for (let i = 0; i < 5; i += 1) statuses.push((await change(changed.json().token, `wrong-guess-${i}`)).statusCode);
     expect(statuses).toEqual([401, 401, 401, 401, 401]);
+  });
+});
+
+describe("invite tokens in request logs", () => {
+  it("are redacted from every logged URL", async () => {
+    expect(redactUrlSecrets("/invites/cfi_secret")).toBe("/invites/[redacted]");
+    expect(redactUrlSecrets("/invites/cfi_secret/accept?x=1")).toBe("/invites/[redacted]/accept?x=1");
+    expect(redactUrlSecrets("/api/invites/cfi_secret#frag")).toBe("/api/invites/[redacted]#frag");
+    expect(redactUrlSecrets("/nodes/abc/invites")).toBe("/nodes/abc/invites");
+    expect(redactUrlSecrets("/nodes/sync?invites=1")).toBe("/nodes/sync?invites=1");
+
+    const ownerId = await createUser("log-owner");
+    const ownerAuth = await login("log-owner", PASS("log-owner"));
+    const node = await registerNode(ownerId, ownerAuth, "log-node");
+    await createUser("log-invitee");
+    const inviteeAuth = await login("log-invitee", PASS("log-invitee"));
+    const invite = await app.inject({ method: "POST", url: `/nodes/${node.id}/invites`, headers: bearer(ownerAuth), payload: { maxUses: 5 } });
+    expect(invite.statusCode, invite.body).toBe(200);
+    const token = invite.json().token as string;
+
+    logLines.length = 0;
+    const preview = await app.inject({ method: "GET", url: `/invites/${token}` });
+    expect(preview.statusCode, preview.body).toBe(200);
+    // Unmatched routes are logged by the 404 handler as well.
+    const wrongMethod = await app.inject({ method: "PUT", url: `/invites/${token}` });
+    expect(wrongMethod.statusCode).toBe(404);
+    expect(wrongMethod.json()).toEqual({ message: `Route PUT:/invites/${token} not found`, error: "Not Found", statusCode: 404 });
+    const wrongPath = await app.inject({ method: "GET", url: `/invites/${token}/nope?x=1` });
+    expect(wrongPath.statusCode).toBe(404);
+    // A failed policy reapply logs the URL of the request that caused it.
+    const applySpy = vi.spyOn(app.headscale as MockHeadscaleClient, "applyPolicy").mockRejectedValueOnce(new Error("headscale down"));
+    const accept = await app.inject({ method: "POST", url: `/invites/${token}/accept`, headers: bearer(inviteeAuth) });
+    applySpy.mockRestore();
+    expect(accept.statusCode, accept.body).toBe(503);
+
+    const logged = logLines.join("");
+    expect(logged).not.toContain(token);
+    expect(logged).not.toContain(token.slice(4, 20));
+    const requests = logLines.map((line) => JSON.parse(line)).filter((entry) => entry.msg === "incoming request").map((entry) => `${entry.req.method} ${entry.req.url}`);
+    expect(requests).toEqual([
+      "GET /invites/[redacted]",
+      "PUT /invites/[redacted]",
+      "GET /invites/[redacted]/nope?x=1",
+      "POST /invites/[redacted]/accept"
+    ]);
+    expect(logged).toContain("Route PUT:/invites/[redacted] not found");
+    expect(logged).toContain("automatic policy reapply failed");
+
+    // Other URLs are logged unchanged.
+    logLines.length = 0;
+    await app.inject({ method: "GET", url: "/health?probe=1" });
+    expect(JSON.parse(logLines[0]).req).toMatchObject({ method: "GET", url: "/health?probe=1", remoteAddress: "127.0.0.1" });
   });
 });
 

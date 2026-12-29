@@ -1,5 +1,6 @@
 import fp from "fastify-plugin";
 import { applyCurrentPolicy } from "../modules/policy/policy.service.js";
+import { redactUrlSecrets } from "../utils/logRedaction.js";
 import {
   createPolicyStore,
   enterPolicyContext,
@@ -63,7 +64,7 @@ export const registerPolicyAutoApply = fp(
         return payload;
       } catch (error) {
         app.log.error(
-          { err: error, url: request.url, method: request.method },
+          { err: error, url: redactUrlSecrets(request.url), method: request.method },
           "automatic policy reapply failed after policy-affecting write"
         );
         reply.code(503).header("content-type", "application/json; charset=utf-8");

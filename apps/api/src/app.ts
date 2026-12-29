@@ -19,6 +19,7 @@ import { auditLogsRoutes } from "./modules/audit-logs/audit-logs.routes.js";
 import { settingsRoutes } from "./modules/settings/settings.routes.js";
 import { bootstrapAdmin } from "./modules/users/users.service.js";
 import { reconcilePolicyOnce, startPolicyReconciler } from "./modules/policy/policyReconciler.js";
+import { redactUrlSecrets, serializeRequestForLog } from "./utils/logRedaction.js";
 import { verifyAgainstDummy } from "./utils/secrets.js";
 
 /**
@@ -33,10 +34,24 @@ export function fastifyTrustProxy(value: typeof env.TRUST_PROXY) {
   return (_address: string, hop: number) => hop < value;
 }
 
-export async function buildApp() {
-  const app = Fastify({ logger: true, trustProxy: fastifyTrustProxy(env.TRUST_PROXY), bodyLimit: 256 * 1024 });
+export interface BuildAppOptions {
+  /** Destination for log lines instead of stdout (used by tests). */
+  logStream?: { write(line: string): void };
+}
+
+export async function buildApp(options: BuildAppOptions = {}) {
+  const app = Fastify({
+    logger: { stream: options.logStream, serializers: { req: serializeRequestForLog } },
+    trustProxy: fastifyTrustProxy(env.TRUST_PROXY),
+    bodyLimit: 256 * 1024
+  });
 
   registerErrorHandler(app);
+  // Same response as Fastify's default 404, which would log the raw URL.
+  app.setNotFoundHandler((request, reply) => {
+    request.log.info(`Route ${request.method}:${redactUrlSecrets(request.url)} not found`);
+    return reply.status(404).send({ message: `Route ${request.method}:${request.url} not found`, error: "Not Found", statusCode: 404 });
+  });
   app.addContentTypeParser(
     "application/json",
     { parseAs: "string" },
